@@ -2,12 +2,14 @@ package query
 
 import (
 	"fmt"
+	"math"
 
 	db "github.com/cosmos/cosmos-db"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"cosmossdk.io/store/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
 // DefaultPage is the default `page` number for queries.
@@ -15,11 +17,22 @@ import (
 const DefaultPage = 1
 
 // DefaultLimit is the default `limit` for queries
-// if the `limit` is not supplied or exceeds the maximum
-// allowed value, paginate will use `DefaultLimit`
+// if the `limit` is not supplied, paginate will use `DefaultLimit`
 const DefaultLimit = 100
 
-// ParsePagination validates PageRequest and returns page number & limit.
+// PaginationMaxLimit is the maximum limit the paginate function can handle
+// which equals the maximum value that can be stored in uint64
+var PaginationMaxLimit uint64 = math.MaxUint64
+
+// CheckOffsetQueryNotAllowed is used for checking query which offset/count total parameter is not allowed
+func CheckOffsetQueryNotAllowed(ctx sdk.Context, req *PageRequest) error {
+	if req != nil && (req.Offset > 0 || req.CountTotal) && !ctx.IsEnableUnsafeQuery() {
+		return status.Error(codes.InvalidArgument, "query with offset/count total is not allowed")
+	}
+	return nil
+}
+
+// ParsePagination validate PageRequest and returns page number & limit.
 func ParsePagination(pageReq *PageRequest) (page, limit int, err error) {
 	offset := 0
 	limit = DefaultLimit
@@ -34,7 +47,8 @@ func ParsePagination(pageReq *PageRequest) (page, limit int, err error) {
 
 	if limit < 0 {
 		return 1, 0, status.Error(codes.InvalidArgument, "limit must greater than 0")
-	} else if limit == 0 {
+	} else if limit > DefaultLimit || limit == 0 {
+		// limit to protect the node would not be Query DoS
 		limit = DefaultLimit
 	}
 
@@ -150,7 +164,11 @@ func initPageRequestDefaults(pageRequest *PageRequest) *PageRequest {
 
 		// count total results when the limit is zero/not supplied
 		pageRequestCopy.CountTotal = true
+	} else if pageRequestCopy.Limit > DefaultLimit {
+		// limit to protect the node would not be Query DoS
+		pageRequestCopy.Limit = DefaultLimit
 	}
+
 
 	return &pageRequestCopy
 }

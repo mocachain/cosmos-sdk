@@ -41,15 +41,12 @@ func defaultCalculateVoteResultsAndVotingPower(
 	votesToRemove := []collections.Pair[uint64, sdk.AccAddress]{}
 	err = k.Votes.Walk(ctx, rng, func(key collections.Pair[uint64, sdk.AccAddress], vote v1.Vote) (bool, error) {
 		// if validator, just record it in the map
-		voter, err := k.authKeeper.AddressCodec().StringToBytes(vote.Voter)
+		voter, err := sdk.AccAddressFromHexUnsafe(vote.Voter)
 		if err != nil {
 			return false, err
 		}
 
-		valAddrStr, err := k.sk.ValidatorAddressCodec().BytesToString(voter)
-		if err != nil {
-			return false, err
-		}
+		valAddrStr := sdk.AccAddress(voter).String()
 		if val, ok := validators[valAddrStr]; ok {
 			val.Vote = vote.Options
 			validators[valAddrStr] = val
@@ -120,7 +117,7 @@ func defaultCalculateVoteResultsAndVotingPower(
 func (k Keeper) getCurrentValidators(ctx context.Context) (map[string]v1.ValidatorGovInfo, error) {
 	currValidators := make(map[string]v1.ValidatorGovInfo)
 	if err := k.sk.IterateBondedValidatorsByPower(ctx, func(index int64, validator stakingtypes.ValidatorI) (stop bool) {
-		valBz, err := k.sk.ValidatorAddressCodec().StringToBytes(validator.GetOperator())
+		valBz, err := sdk.AccAddressFromHexUnsafe(validator.GetOperator())
 		if err != nil {
 			return false
 		}

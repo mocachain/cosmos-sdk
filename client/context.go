@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc"
 	"sigs.k8s.io/yaml"
 
+	"github.com/ethereum/go-ethereum/ethclient"
+
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keyring"
@@ -29,6 +31,7 @@ type PreprocessTxFn func(chainID string, key keyring.KeyType, tx TxBuilder) erro
 type Context struct {
 	FromAddress           sdk.AccAddress
 	Client                CometRPC
+	EvmClient             *ethclient.Client
 	GRPCClient            *grpc.ClientConn
 	GRPCConnProvider      *GRPCConnProvider
 	ChainID               string
@@ -55,6 +58,7 @@ type Context struct {
 	TxConfig              TxConfig
 	AccountRetriever      AccountRetriever
 	NodeURI               string
+	EvmNodeURI            string
 	FeePayer              sdk.AccAddress
 	FeeGranter            sdk.AccAddress
 	Viper                 *viper.Viper
@@ -63,6 +67,9 @@ type Context struct {
 
 	// IsAux is true when the signer is an auxiliary signer (e.g. the tipper).
 	IsAux bool
+
+	// PrintEIP712MsgType controls whether EIP-712 message type info is printed.
+	PrintEIP712MsgType bool
 
 	// TODO: Deprecated (remove).
 	LegacyAmino *codec.LegacyAmino
@@ -136,6 +143,12 @@ func (ctx Context) WithNodeURI(nodeURI string) Context {
 	return ctx
 }
 
+// WithEvmNodeURI returns a copy of the context with an updated EVM node URI.
+func (ctx Context) WithEvmNodeURI(nodeURI string) Context {
+	ctx.EvmNodeURI = nodeURI
+	return ctx
+}
+
 // WithHeight returns a copy of the context with an updated height.
 func (ctx Context) WithHeight(height int64) Context {
 	ctx.Height = height
@@ -146,6 +159,13 @@ func (ctx Context) WithHeight(height int64) Context {
 // instance.
 func (ctx Context) WithClient(client CometRPC) Context {
 	ctx.Client = client
+	return ctx
+}
+
+// WithEvmClient returns a copy of the context with an updated EVM RPC client
+// instance.
+func (ctx Context) WithEvmClient(client *ethclient.Client) Context {
+	ctx.EvmClient = client
 	return ctx
 }
 
@@ -311,6 +331,12 @@ func (ctx Context) WithAux(isAux bool) Context {
 	return ctx
 }
 
+// WithPrintEIP712MsgType returns a copy of the context with an updated PrintEIP712MsgType value.
+func (ctx Context) WithPrintEIP712MsgType(printEIP712MsgType bool) Context {
+	ctx.PrintEIP712MsgType = printEIP712MsgType
+	return ctx
+}
+
 // WithLedgerHasProto returns the context with the provided boolean value, indicating
 // whether the target Ledger application can support Protobuf payloads.
 func (ctx Context) WithLedgerHasProtobuf(val bool) Context {
@@ -416,11 +442,11 @@ func GetFromFields(clientCtx Context, kr keyring.Keyring, from string) (sdk.AccA
 		return nil, "", 0, nil
 	}
 
-	addr, err := sdk.AccAddressFromBech32(from)
+	addr, err := sdk.AccAddressFromHexUnsafe(from)
 	switch {
 	case clientCtx.Simulate:
 		if err != nil {
-			return nil, "", 0, fmt.Errorf("a valid bech32 address must be provided in simulation mode: %w", err)
+			return nil, "", 0, fmt.Errorf("a valid hex address must be provided in simulation mode: %w", err)
 		}
 
 		return addr, "", 0, nil

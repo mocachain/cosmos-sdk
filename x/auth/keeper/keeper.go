@@ -6,19 +6,17 @@ import (
 	"fmt"
 	"time"
 
-	gogotypes "github.com/cosmos/gogoproto/types"
-
 	"cosmossdk.io/collections"
 	"cosmossdk.io/collections/indexes"
 	"cosmossdk.io/core/address"
 	"cosmossdk.io/core/store"
 	errorsmod "cosmossdk.io/errors"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"cosmossdk.io/log"
 
 	"github.com/cosmos/cosmos-sdk/codec"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/auth/types"
 )
 
@@ -87,14 +85,12 @@ func (a AccountsIndexes) IndexesList() []collections.Index[sdk.AccAddress, sdk.A
 // encoding/decoding library.
 type AccountKeeper struct {
 	addressCodec address.Codec
-
-	storeService store.KVStoreService
-	cdc          codec.BinaryCodec
-	permAddrs    map[string]types.PermissionsForAddress
-	bech32Prefix string
+	storeService  store.KVStoreService
+	cdc           codec.BinaryCodec
+	permAddrs     map[string]types.PermissionsForAddress
 
 	// enableUnorderedTxs enables unordered transaction support.
-	// This boolean helps sigverify ante handlers to determine if they should process unordered transactions.
+	// It helps sigverify ante handlers decide whether to process unordered transactions.
 	enableUnorderedTxs bool
 
 	// The prototypical AccountI constructor.
@@ -112,6 +108,7 @@ type AccountKeeper struct {
 	UnorderedNonces collections.KeySet[collections.Pair[int64, []byte]]
 }
 
+// InitOption is a functional option applied to the AccountKeeper at construction.
 type InitOption func(*AccountKeeper)
 
 // WithUnorderedTransactions enables unordered transaction support.
@@ -125,6 +122,16 @@ func WithUnorderedTransactions(enable bool) InitOption {
 
 var _ AccountKeeperI = &AccountKeeper{}
 
+// AddressCodec returns the account address codec.
+func (ak AccountKeeper) AddressCodec() address.Codec {
+	return ak.addressCodec
+}
+
+// UnorderedTransactionsEnabled reports whether unordered transactions are enabled.
+func (ak AccountKeeper) UnorderedTransactionsEnabled() bool {
+	return ak.enableUnorderedTxs
+}
+
 // NewAccountKeeper returns a new AccountKeeperI that uses go-amino to
 // (binary) encode and decode concrete sdk.Accounts.
 // `maccPerms` is a map that takes accounts' addresses as keys, and their respective permissions as values. This map is used to construct
@@ -133,7 +140,7 @@ var _ AccountKeeperI = &AccountKeeper{}
 // may use auth.Keeper to access the accounts permissions map.
 func NewAccountKeeper(
 	cdc codec.BinaryCodec, storeService store.KVStoreService, proto func() sdk.AccountI,
-	maccPerms map[string][]string, ac address.Codec, bech32Prefix, authority string, opts ...InitOption,
+	maccPerms map[string][]string, ac address.Codec, authority string, opts ...InitOption,
 ) AccountKeeper {
 	permAddrs := make(map[string]types.PermissionsForAddress)
 	for name, perms := range maccPerms {
@@ -144,7 +151,6 @@ func NewAccountKeeper(
 
 	ak := AccountKeeper{
 		addressCodec:    ac,
-		bech32Prefix:    bech32Prefix,
 		storeService:    storeService,
 		proto:           proto,
 		cdc:             cdc,
@@ -167,19 +173,56 @@ func NewAccountKeeper(
 	return ak
 }
 
-func (ak AccountKeeper) UnorderedTransactionsEnabled() bool {
-	return ak.enableUnorderedTxs
-}
-
 // GetAuthority returns the x/auth module's authority.
 func (ak AccountKeeper) GetAuthority() string {
 	return ak.authority
 }
 
-// AddressCodec returns the x/auth account address codec.
-// x/auth is tied to bech32 encoded user accounts
-func (ak AccountKeeper) AddressCodec() address.Codec {
-	return ak.addressCodec
+// -------------------------------------
+// Unordered Nonce management methods
+// -------------------------------------
+
+// ContainsUnorderedNonce reports whether the sender has used this timeout already.
+func (ak AccountKeeper) ContainsUnorderedNonce(ctx sdk.Context, sender []byte, timeout time.Time) (bool, error) {
+	return ak.UnorderedNonces.Has(ctx, collections.Join(timeout.UnixNano(), sender))
+}
+
+// TryAddUnorderedNonce tries to add a new unordered nonce for the sender.
+// If the sender already has an entry with the provided timeout, an error is returned.
+func (ak AccountKeeper) TryAddUnorderedNonce(ctx sdk.Context, sender []byte, timeout time.Time) error {
+	alreadyHas, err := ak.ContainsUnorderedNonce(ctx, sender, timeout)
+	if err != nil {
+		return fmt.Errorf("failed to check unordered nonce in storage: %w", err)
+	}
+	if alreadyHas {
+		return fmt.Errorf("sender %s has already used timeout %d", sdk.AccAddress(sender).String(), timeout.UnixNano())
+	}
+
+	return ak.UnorderedNonces.Set(ctx, collections.Join(timeout.UnixNano(), sender))
+}
+
+// RemoveExpiredUnorderedNonces removes all unordered nonces that have a timeout
+// value before the current block time.
+func (ak AccountKeeper) RemoveExpiredUnorderedNonces(ctx sdk.Context) error {
+	blkTime := ctx.BlockTime().UnixNano()
+	it, err := ak.UnorderedNonces.Iterate(ctx, collections.NewPrefixUntilPairRange[int64, []byte](blkTime))
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+
+	keys, err := it.Keys()
+	if err != nil {
+		return err
+	}
+
+	for _, key := range keys {
+		if err := ak.UnorderedNonces.Remove(ctx, key); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Logger returns a module-specific logger.
@@ -193,6 +236,7 @@ func (ak AccountKeeper) GetPubKey(ctx context.Context, addr sdk.AccAddress) (cry
 	if acc == nil {
 		return nil, errorsmod.Wrapf(sdkerrors.ErrUnknownAddress, "account %s does not exist", addr)
 	}
+
 	return acc.GetPubKey(), nil
 }
 
@@ -206,39 +250,13 @@ func (ak AccountKeeper) GetSequence(ctx context.Context, addr sdk.AccAddress) (u
 	return acc.GetSequence(), nil
 }
 
-func (ak AccountKeeper) getAccountNumberLegacy(ctx context.Context) (uint64, error) {
-	store := ak.storeService.OpenKVStore(ctx)
-	b, err := store.Get(types.LegacyGlobalAccountNumberKey)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get legacy account number: %w", err)
-	}
-	v := new(gogotypes.UInt64Value)
-	if err := v.Unmarshal(b); err != nil {
-		return 0, fmt.Errorf("failed to unmarshal legacy account number: %w", err)
-	}
-	return v.Value, nil
-}
-
 // NextAccountNumber returns and increments the global account number counter.
 // If the global account number is not set, it initializes it with value 0.
 func (ak AccountKeeper) NextAccountNumber(ctx context.Context) uint64 {
-	n, err := collections.Item[uint64](ak.AccountNumber).Get(ctx)
-	if err != nil && errors.Is(err, collections.ErrNotFound) {
-		// this won't happen in the tip of production network,
-		// but can happen when query historical states,
-		// fallback to old key for backward-compatibility.
-		// for more info, see https://github.com/cosmos/cosmos-sdk/issues/23741
-		n, err = ak.getAccountNumberLegacy(ctx)
-	}
-
+	n, err := ak.AccountNumber.Next(ctx)
 	if err != nil {
 		panic(err)
 	}
-
-	if err := ak.AccountNumber.Set(ctx, n+1); err != nil {
-		panic(err)
-	}
-
 	return n
 }
 
@@ -317,11 +335,6 @@ func (ak AccountKeeper) SetModuleAccount(ctx context.Context, macc sdk.ModuleAcc
 	ak.SetAccount(ctx, macc)
 }
 
-// add getter for bech32Prefix
-func (ak AccountKeeper) getBech32Prefix() (string, error) {
-	return ak.bech32Prefix, nil
-}
-
 // GetParams gets the auth module's parameters.
 func (ak AccountKeeper) GetParams(ctx context.Context) (params types.Params) {
 	params, err := ak.Params.Get(ctx)
@@ -329,51 +342,4 @@ func (ak AccountKeeper) GetParams(ctx context.Context) (params types.Params) {
 		panic(err)
 	}
 	return params
-}
-
-// -------------------------------------
-// Unordered Nonce management methods
-// -------------------------------------
-
-// ContainsUnorderedNonce reports whether the sender has used this timeout already.
-func (ak AccountKeeper) ContainsUnorderedNonce(ctx sdk.Context, sender []byte, timeout time.Time) (bool, error) {
-	return ak.UnorderedNonces.Has(ctx, collections.Join(timeout.UnixNano(), sender))
-}
-
-// TryAddUnorderedNonce tries to add a new unordered nonce for the sender.
-// If the sender already has an entry with the provided timeout, an error is returned.
-func (ak AccountKeeper) TryAddUnorderedNonce(ctx sdk.Context, sender []byte, timeout time.Time) error {
-	alreadyHas, err := ak.ContainsUnorderedNonce(ctx, sender, timeout)
-	if err != nil {
-		return fmt.Errorf("failed to check unordered nonce in storage: %w", err)
-	}
-	if alreadyHas {
-		return fmt.Errorf("sender %s has already used timeout %d", sdk.AccAddress(sender).String(), timeout.UnixNano())
-	}
-
-	return ak.UnorderedNonces.Set(ctx, collections.Join(timeout.UnixNano(), sender))
-}
-
-// RemoveExpiredUnorderedNonces removes all unordered nonces that have a timeout value before
-// the current block time.
-func (ak AccountKeeper) RemoveExpiredUnorderedNonces(ctx sdk.Context) error {
-	blkTime := ctx.BlockTime().UnixNano()
-	it, err := ak.UnorderedNonces.Iterate(ctx, collections.NewPrefixUntilPairRange[int64, []byte](blkTime))
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-
-	keys, err := it.Keys()
-	if err != nil {
-		return err
-	}
-
-	for _, key := range keys {
-		if err := ak.UnorderedNonces.Remove(ctx, key); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }

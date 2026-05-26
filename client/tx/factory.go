@@ -1,12 +1,12 @@
 package tx
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/cosmos/go-bip39"
 	"github.com/spf13/pflag"
@@ -18,10 +18,14 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keyring"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/eth/ethsecp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
+	ethmath "github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 )
 
 // Factory defines a client transaction factory that facilitates generating and
@@ -34,11 +38,9 @@ type Factory struct {
 	sequence           uint64
 	gas                uint64
 	timeoutHeight      uint64
-	timeoutTimestamp   time.Time
 	gasAdjustment      float64
 	chainID            string
 	fromName           string
-	unordered          bool
 	offline            bool
 	generateOnly       bool
 	memo               string
@@ -54,15 +56,7 @@ type Factory struct {
 
 // NewFactoryCLI creates a new Factory.
 func NewFactoryCLI(clientCtx client.Context, flagSet *pflag.FlagSet) (Factory, error) {
-	if clientCtx.Viper == nil {
-		clientCtx = clientCtx.WithViper("")
-	}
-
-	if err := clientCtx.Viper.BindPFlags(flagSet); err != nil {
-		return Factory{}, fmt.Errorf("failed to bind flags to viper: %w", err)
-	}
-
-	signMode := signing.SignMode_SIGN_MODE_UNSPECIFIED
+	signMode := signing.SignMode_SIGN_MODE_EIP_712
 	switch clientCtx.SignModeStr {
 	case flags.SignModeDirect:
 		signMode = signing.SignMode_SIGN_MODE_DIRECT
@@ -74,30 +68,31 @@ func NewFactoryCLI(clientCtx client.Context, flagSet *pflag.FlagSet) (Factory, e
 		signMode = signing.SignMode_SIGN_MODE_TEXTUAL
 	case flags.SignModeEIP191:
 		signMode = signing.SignMode_SIGN_MODE_EIP_191
+	case flags.SignModeEIP712:
+		signMode = signing.SignMode_SIGN_MODE_EIP_712
 	}
 
 	var accNum, accSeq uint64
 	if clientCtx.Offline {
 		if flagSet.Changed(flags.FlagAccountNumber) && flagSet.Changed(flags.FlagSequence) {
-			accNum = clientCtx.Viper.GetUint64(flags.FlagAccountNumber)
-			accSeq = clientCtx.Viper.GetUint64(flags.FlagSequence)
+			accNum, _ = flagSet.GetUint64(flags.FlagAccountNumber)
+			accSeq, _ = flagSet.GetUint64(flags.FlagSequence)
 		} else {
 			return Factory{}, errors.New("account-number and sequence must be set in offline mode")
 		}
 	}
 
-	gasAdj := clientCtx.Viper.GetFloat64(flags.FlagGasAdjustment)
-	memo := clientCtx.Viper.GetString(flags.FlagNote)
-	timeout := clientCtx.Viper.GetDuration(flags.TimeoutDuration)
-	var timeoutTimestamp time.Time
-	if timeout > 0 {
-		timeoutTimestamp = time.Now().Add(timeout)
-	}
-	timeoutHeight := clientCtx.Viper.GetUint64(flags.FlagTimeoutHeight)
-	unordered := clientCtx.Viper.GetBool(flags.FlagUnordered)
+	gasAdj, _ := flagSet.GetFloat64(flags.FlagGasAdjustment)
+	memo, _ := flagSet.GetString(flags.FlagNote)
+	timeoutHeight, _ := flagSet.GetUint64(flags.FlagTimeoutHeight)
 
-	gasStr := clientCtx.Viper.GetString(flags.FlagGas)
-	gasSetting, _ := flags.ParseGasSetting(gasStr)
+	var gasSetting flags.GasSetting
+	dryRun, _ := flagSet.GetBool(flags.FlagDryRun)
+	printEIP712MsgType, _ := flagSet.GetBool(flags.FlagPrintEIP712MsgType)
+	if !dryRun && !printEIP712MsgType {
+		gasStr, _ := flagSet.GetString(flags.FlagGas)
+		gasSetting, _ = flags.ParseGasSetting(gasStr)
+	}
 
 	f := Factory{
 		txConfig:           clientCtx.TxConfig,
@@ -112,8 +107,6 @@ func NewFactoryCLI(clientCtx client.Context, flagSet *pflag.FlagSet) (Factory, e
 		accountNumber:      accNum,
 		sequence:           accSeq,
 		timeoutHeight:      timeoutHeight,
-		timeoutTimestamp:   timeoutTimestamp,
-		unordered:          unordered,
 		gasAdjustment:      gasAdj,
 		memo:               memo,
 		signMode:           signMode,
@@ -121,10 +114,10 @@ func NewFactoryCLI(clientCtx client.Context, flagSet *pflag.FlagSet) (Factory, e
 		feePayer:           clientCtx.FeePayer,
 	}
 
-	feesStr := clientCtx.Viper.GetString(flags.FlagFees)
+	feesStr, _ := flagSet.GetString(flags.FlagFees)
 	f = f.WithFees(feesStr)
 
-	gasPricesStr := clientCtx.Viper.GetString(flags.FlagGasPrices)
+	gasPricesStr, _ := flagSet.GetString(flags.FlagGasPrices)
 	f = f.WithGasPrices(gasPricesStr)
 
 	f = f.WithPreprocessTxHook(clientCtx.PreprocessTxHook)
@@ -143,8 +136,6 @@ func (f Factory) Fees() sdk.Coins                           { return f.fees }
 func (f Factory) GasPrices() sdk.DecCoins                   { return f.gasPrices }
 func (f Factory) AccountRetriever() client.AccountRetriever { return f.accountRetriever }
 func (f Factory) TimeoutHeight() uint64                     { return f.timeoutHeight }
-func (f Factory) TimeoutTimestamp() time.Time               { return f.timeoutTimestamp }
-func (f Factory) Unordered() bool                           { return f.unordered }
 func (f Factory) FromName() string                          { return f.fromName }
 
 // SimulateAndExecute returns the option to simulate and then execute the transaction
@@ -258,18 +249,6 @@ func (f Factory) WithTimeoutHeight(height uint64) Factory {
 	return f
 }
 
-// WithTimeoutTimestamp returns a copy of the Factory with an updated timeout timestamp.
-func (f Factory) WithTimeoutTimestamp(timestamp time.Time) Factory {
-	f.timeoutTimestamp = timestamp
-	return f
-}
-
-// WithUnordered returns a copy of the Factory with an updated unordered field.
-func (f Factory) WithUnordered(v bool) Factory {
-	f.unordered = v
-	return f
-}
-
 // WithFeeGranter returns a copy of the Factory with an updated fee granter.
 func (f Factory) WithFeeGranter(fg sdk.AccAddress) Factory {
 	f.feeGranter = fg
@@ -345,16 +324,14 @@ func (f Factory) BuildUnsignedTx(msgs ...sdk.Msg) (client.TxBuilder, error) {
 			return nil, errors.New("cannot provide both fees and gas prices")
 		}
 
-		// f.gas is a uint64 and we should convert to LegacyDec
-		// without the risk of under/overflow via uint64->int64.
-		gasLimitDec := math.LegacyNewDecFromBigInt(new(big.Int).SetUint64(f.gas))
+		glDec := math.LegacyNewDec(int64(f.gas))
 
 		// Derive the fees based on the provided gas prices, where
 		// fee = ceil(gasPrice * gasLimit).
 		fees = make(sdk.Coins, len(f.gasPrices))
 
 		for i, gp := range f.gasPrices {
-			fee := gp.Amount.Mul(gasLimitDec)
+			fee := gp.Amount.Mul(glDec)
 			fees[i] = sdk.NewCoin(gp.Denom, fee.Ceil().RoundInt())
 		}
 	}
@@ -376,8 +353,6 @@ func (f Factory) BuildUnsignedTx(msgs ...sdk.Msg) (client.TxBuilder, error) {
 	tx.SetFeeGranter(f.feeGranter)
 	tx.SetFeePayer(f.feePayer)
 	tx.SetTimeoutHeight(f.TimeoutHeight())
-	tx.SetTimeoutTimestamp(f.TimeoutTimestamp())
-	tx.SetUnordered(f.Unordered())
 
 	if etx, ok := tx.(client.ExtendedTxBuilder); ok {
 		etx.SetExtensionOptions(f.extOptions...)
@@ -421,13 +396,74 @@ func (f Factory) PrintUnsignedTx(clientCtx client.Context, msgs ...sdk.Msg) erro
 	if encoder == nil {
 		return errors.New("cannot print unsigned tx: tx json encoder is nil")
 	}
-
 	json, err := encoder(unsignedTx.GetTx())
 	if err != nil {
 		return err
 	}
 
 	return clientCtx.PrintString(fmt.Sprintf("%s\n", json))
+}
+
+func (f Factory) PrintEIP712MsgType(clientCtx client.Context, msgs ...sdk.Msg) error {
+	unsignedTx, err := f.BuildUnsignedTx(msgs...)
+	if err != nil {
+		return err
+	}
+
+	txRawBytes, err := clientCtx.TxConfig.TxEncoder()(unsignedTx.GetTx())
+	if err != nil {
+		return err
+	}
+	txRawBytesHex := hex.EncodeToString(txRawBytes)
+
+	signerData := authsigning.SignerData{
+		Address: clientCtx.From,
+		ChainID: clientCtx.ChainID,
+	}
+
+	chainID, err := sdk.ParseChainID(clientCtx.ChainID)
+	if err != nil {
+		return fmt.Errorf("failed to parse chainID: %s", err)
+	}
+	msgTypes, signDoc, err := authtx.GetMsgTypes(signerData, unsignedTx.GetTx(), chainID)
+	if err != nil {
+		return fmt.Errorf("failed to get msg types: %s", err)
+	}
+
+	typedDataDomain := apitypes.TypedDataDomain{
+		Name:              "Moca Tx",
+		Version:           "1.0.0",
+		ChainId:           ethmath.NewHexOrDecimal256(chainID.Int64()),
+		VerifyingContract: "0x4b0Eef77EdFDEF30965F0F365f942E38810882bE", // keccak256("moca")[12:]
+		Salt:              "0",
+	}
+	typedData, err := authtx.WrapTxToTypedData(signDoc, msgTypes, typedDataDomain)
+	if err != nil {
+		return fmt.Errorf("failed to wrap tx to typedData: %s", err)
+	}
+
+	msgData := make(map[string]interface{})
+	for i := 1; i <= len(msgs); i++ {
+		msgData[fmt.Sprintf("msg%d", i)] = typedData.Message[fmt.Sprintf("msg%d", i)]
+	}
+
+	type EIP712TypedData struct {
+		EIP712MessageType apitypes.Types         `json:"EIP712MessageType"`
+		MessageData       map[string]interface{} `json:"MessageData"`
+		TxRawBytes        string                 `json:"TxRawBytes"`
+	}
+
+	eip712TypedData := EIP712TypedData{
+		EIP712MessageType: typedData.Types,
+		MessageData:       msgData,
+		TxRawBytes:        txRawBytesHex,
+	}
+	bz, err := json.MarshalIndent(eip712TypedData, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return clientCtx.PrintString(fmt.Sprintf("%s\n", bz))
 }
 
 // BuildSimTx creates an unsigned tx with an empty single signature and returns
@@ -471,7 +507,7 @@ func (f Factory) BuildSimTx(msgs ...sdk.Msg) ([]byte, error) {
 func (f Factory) getSimPK() (cryptotypes.PubKey, error) {
 	var (
 		ok bool
-		pk cryptotypes.PubKey = &secp256k1.PubKey{} // use default public key type
+		pk cryptotypes.PubKey = &ethsecp256k1.PubKey{} // use default public key type
 	)
 
 	if f.simulateAndExecute && f.keybase != nil {
@@ -515,15 +551,12 @@ func (f Factory) getSimSignatureData(pk cryptotypes.PubKey) signing.SignatureDat
 // A new Factory with the updated fields will be returned.
 // Note: When in offline mode, the Prepare does nothing and returns the original factory.
 func (f Factory) Prepare(clientCtx client.Context) (Factory, error) {
-	if f.sequence > 0 && f.unordered {
-		return f, errors.New("unordered transactions must not have sequence values set")
-	}
 	if clientCtx.Offline {
 		return f, nil
 	}
 
 	fc := f
-	from := clientCtx.FromAddress
+	from := clientCtx.GetFromAddress()
 
 	if err := fc.accountRetriever.EnsureExists(clientCtx, from); err != nil {
 		return fc, err
@@ -540,7 +573,7 @@ func (f Factory) Prepare(clientCtx client.Context) (Factory, error) {
 			fc = fc.WithAccountNumber(num)
 		}
 
-		if initSeq == 0 && !f.unordered {
+		if initSeq == 0 {
 			fc = fc.WithSequence(seq)
 		}
 	}

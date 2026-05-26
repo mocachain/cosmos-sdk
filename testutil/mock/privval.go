@@ -1,7 +1,11 @@
 package mock
 
 import (
+	"encoding/binary"
+	"fmt"
+
 	"github.com/cometbft/cometbft/crypto"
+	"github.com/cometbft/cometbft/crypto/tmhash"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cmttypes "github.com/cometbft/cometbft/types"
 
@@ -49,6 +53,15 @@ func (pv PV) SignProposal(chainID string, proposal *cmtproto.Proposal) error {
 	return nil
 }
 
-func (pv PV) SignBytes(bytes []byte) ([]byte, error) {
-	return pv.PrivKey.Sign(bytes)
+// SignReveal implements PrivValidator interface
+func (pv PV) SignReveal(chainID string, reveal *cmtproto.Reveal) error {
+	chainIDBytes := tmhash.Sum([]byte(chainID + "/"))
+	heightBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(heightBytes, uint64(reveal.Height))
+	sig, err := pv.PrivKey.Sign(append(chainIDBytes, heightBytes...))
+	if err != nil {
+		return fmt.Errorf("error signing reveal: %v", err)
+	}
+	reveal.Signature = sig
+	return nil
 }

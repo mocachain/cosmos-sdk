@@ -7,10 +7,10 @@ import (
 	proto "github.com/cosmos/gogoproto/proto"
 
 	errorsmod "cosmossdk.io/errors"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/group/errors"
 	"github.com/cosmos/cosmos-sdk/x/group/internal/math"
 	"github.com/cosmos/cosmos-sdk/x/group/internal/orm"
@@ -292,8 +292,8 @@ func (g GroupPolicyInfo) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error
 	return unpacker.UnpackAny(g.DecisionPolicy, &decisionPolicy)
 }
 
-func (g GroupInfo) PrimaryKeyFields() []any {
-	return []any{g.Id}
+func (g GroupInfo) PrimaryKeyFields() []interface{} {
+	return []interface{}{g.Id}
 }
 
 // ValidateBasic does basic validation on group info.
@@ -302,7 +302,7 @@ func (g GroupInfo) ValidateBasic() error {
 		return errorsmod.Wrap(errors.ErrEmpty, "group's GroupId")
 	}
 
-	_, err := sdk.AccAddressFromBech32(g.Admin)
+	_, err := sdk.AccAddressFromHexUnsafe(g.Admin)
 	if err != nil {
 		return errorsmod.Wrap(err, "admin")
 	}
@@ -316,23 +316,23 @@ func (g GroupInfo) ValidateBasic() error {
 	return nil
 }
 
-func (g GroupPolicyInfo) PrimaryKeyFields() []any {
-	addr := sdk.MustAccAddressFromBech32(g.Address)
+func (g GroupPolicyInfo) PrimaryKeyFields() []interface{} {
+	addr := sdk.MustAccAddressFromHex(g.Address)
 
-	return []any{addr.Bytes()}
+	return []interface{}{addr.Bytes()}
 }
 
-func (g Proposal) PrimaryKeyFields() []any {
-	return []any{g.Id}
+func (g Proposal) PrimaryKeyFields() []interface{} {
+	return []interface{}{g.Id}
 }
 
 // ValidateBasic does basic validation on group policy info.
 func (g GroupPolicyInfo) ValidateBasic() error {
-	_, err := sdk.AccAddressFromBech32(g.Admin)
+	_, err := sdk.AccAddressFromHexUnsafe(g.Admin)
 	if err != nil {
 		return errorsmod.Wrap(err, "group policy admin")
 	}
-	_, err = sdk.AccAddressFromBech32(g.Address)
+	_, err = sdk.AccAddressFromHexUnsafe(g.Address)
 	if err != nil {
 		return errorsmod.Wrap(err, "group policy account address")
 	}
@@ -354,10 +354,10 @@ func (g GroupPolicyInfo) ValidateBasic() error {
 	return nil
 }
 
-func (g GroupMember) PrimaryKeyFields() []any {
-	addr := sdk.MustAccAddressFromBech32(g.Member.Address)
+func (g GroupMember) PrimaryKeyFields() []interface{} {
+	addr := sdk.MustAccAddressFromHex(g.Member.Address)
 
-	return []any{g.GroupId, addr.Bytes()}
+	return []interface{}{g.GroupId, addr.Bytes()}
 }
 
 // ValidateBasic does basic validation on group member.
@@ -366,7 +366,7 @@ func (g GroupMember) ValidateBasic() error {
 		return errorsmod.Wrap(errors.ErrEmpty, "group member's group id")
 	}
 
-	if _, err := sdk.AccAddressFromBech32(g.Member.Address); err != nil {
+	if _, err := sdk.AccAddressFromHexUnsafe(g.Member.Address); err != nil {
 		return errorsmod.Wrap(err, "group member's address")
 	}
 
@@ -394,7 +394,7 @@ func (g Proposal) ValidateBasic() error {
 	if g.Id == 0 {
 		return errorsmod.Wrap(errors.ErrEmpty, "proposal id")
 	}
-	_, err := sdk.AccAddressFromBech32(g.GroupPolicyAddress)
+	_, err := sdk.AccAddressFromHexUnsafe(g.GroupPolicyAddress)
 	if err != nil {
 		return errorsmod.Wrap(err, "proposal group policy address")
 	}
@@ -423,17 +423,17 @@ func (g Proposal) ValidateBasic() error {
 	return nil
 }
 
-func (v Vote) PrimaryKeyFields() []any {
-	addr := sdk.MustAccAddressFromBech32(v.Voter)
+func (v Vote) PrimaryKeyFields() []interface{} {
+	addr := sdk.MustAccAddressFromHex(v.Voter)
 
-	return []any{v.ProposalId, addr.Bytes()}
+	return []interface{}{v.ProposalId, addr.Bytes()}
 }
 
 var _ orm.Validateable = Vote{}
 
 // ValidateBasic does basic validation on vote.
 func (v Vote) ValidateBasic() error {
-	_, err := sdk.AccAddressFromBech32(v.Voter)
+	_, err := sdk.AccAddressFromHexUnsafe(v.Voter)
 	if err != nil {
 		return errorsmod.Wrap(err, "voter")
 	}

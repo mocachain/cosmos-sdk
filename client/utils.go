@@ -2,14 +2,15 @@ package client
 
 import (
 	"encoding/base64"
+	"net/http"
 
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	"github.com/spf13/pflag"
 
 	errorsmod "cosmossdk.io/errors"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	"github.com/cosmos/cosmos-sdk/client/flags"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/query"
 )
 
@@ -35,7 +36,16 @@ func Paginate(numObjs, page, limit, defLimit int) (start, end int) {
 	}
 
 	start = (page - 1) * limit
-	end = min(limit+start, numObjs)
+	end = limit + start
+
+	if end < start {
+		// check if this produces negative numbers, resulting in end < start
+		return -1, -1
+	}
+
+	if end >= numObjs {
+		end = numObjs
+	}
 
 	if start >= numObjs {
 		// page is out of bounds
@@ -75,6 +85,18 @@ func ReadPageRequest(flagSet *pflag.FlagSet) (*query.PageRequest, error) {
 // JSON RPC and WebSockets
 func NewClientFromNode(nodeURI string) (*rpchttp.HTTP, error) {
 	return rpchttp.New(nodeURI, "/websocket")
+}
+
+// NewCustomClientFromNode allows for setting a custom http client
+// sets up Client implementation that communicates with a Tendermint node over
+// JSON RPC and WebSockets
+func NewCustomClientFromNode(nodeURI string, customDialer func(string) (*http.Client, error)) (*rpchttp.HTTP, error) {
+	client, err := customDialer(nodeURI)
+	if err != nil {
+		return nil, err
+	}
+
+	return rpchttp.NewWithClient(nodeURI, "/websocket", client)
 }
 
 // FlagSetWithPageKeyDecoded returns the provided flagSet with the page-key value base64 decoded (if it exists).

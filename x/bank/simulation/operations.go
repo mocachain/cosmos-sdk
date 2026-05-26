@@ -17,7 +17,6 @@ import (
 )
 
 // Simulation operation weights constants
-// will be removed in the future
 const (
 	OpWeightMsgSend           = "op_weight_msg_send"
 	OpWeightMsgMultiSend      = "op_weight_msg_multisend"
@@ -26,7 +25,6 @@ const (
 )
 
 // WeightedOperations returns all the operations from the module with their respective weights
-// migrate to the msg factories instead, this method will be removed in the future
 func WeightedOperations(
 	appParams simtypes.AppParams,
 	cdc codec.JSONCodec,
@@ -57,7 +55,6 @@ func WeightedOperations(
 
 // SimulateMsgSend tests and runs a single msg send where both
 // accounts already exist.
-// migrate to the msg factories instead, this method will be removed in the future
 func SimulateMsgSend(
 	txGen client.TxConfig,
 	ak types.AccountKeeper,
@@ -97,7 +94,6 @@ func SimulateMsgSend(
 
 // SimulateMsgSendToModuleAccount tests and runs a single msg send where both
 // accounts already exist.
-// migrate to the msg factories instead, this method will be removed in the future
 func SimulateMsgSendToModuleAccount(
 	txGen client.TxConfig,
 	ak types.AccountKeeper,
@@ -147,7 +143,7 @@ func sendMsgSend(
 		err  error
 	)
 
-	from, err := sdk.AccAddressFromBech32(msg.FromAddress)
+	from, err := sdk.AccAddressFromHexUnsafe(msg.FromAddress)
 	if err != nil {
 		return err
 	}
@@ -187,7 +183,6 @@ func sendMsgSend(
 
 // SimulateMsgMultiSend tests and runs a single msg multisend, with randomized, capped number of inputs/outputs.
 // all accounts in msg fields exist in state
-// migrate to the msg factories instead, this method will be removed in the future
 func SimulateMsgMultiSend(txGen client.TxConfig, ak types.AccountKeeper, bk keeper.Keeper) simtypes.Operation {
 	return func(
 		r *rand.Rand, app *baseapp.BaseApp, ctx sdk.Context,
@@ -278,7 +273,6 @@ func SimulateMsgMultiSend(txGen client.TxConfig, ak types.AccountKeeper, bk keep
 }
 
 // SimulateMsgMultiSendToModuleAccount sends coins to Module Accounts
-// migrate to the msg factories instead, this method will be removed in the future
 func SimulateMsgMultiSendToModuleAccount(
 	txGen client.TxConfig,
 	ak types.AccountKeeper,
@@ -352,12 +346,8 @@ func sendMsgMultiSend(
 ) error {
 	accountNumbers := make([]uint64, len(msg.Inputs))
 	sequenceNumbers := make([]uint64, len(msg.Inputs))
-	for i := range msg.Inputs {
-		addr, err := ak.AddressCodec().StringToBytes(msg.Inputs[i].Address)
-		if err != nil {
-			panic(err)
-		}
-
+	for i := 0; i < len(msg.Inputs); i++ {
+		addr := sdk.MustAccAddressFromHex(msg.Inputs[i].Address)
 		acc := ak.GetAccount(ctx, addr)
 		accountNumbers[i] = acc.GetAccountNumber()
 		sequenceNumbers[i] = acc.GetSequence()
@@ -366,11 +356,7 @@ func sendMsgMultiSend(
 		fees sdk.Coins
 		err  error
 	)
-
-	addr, err := ak.AddressCodec().StringToBytes(msg.Inputs[0].Address)
-	if err != nil {
-		panic(err)
-	}
+	addr := sdk.MustAccAddressFromHex(msg.Inputs[0].Address)
 	// feePayer is the first signer, i.e. first input address
 	feePayer := ak.GetAccount(ctx, addr)
 	spendable := bk.SpendableCoins(ctx, feePayer.GetAddress())
@@ -433,7 +419,7 @@ func randomSendFields(
 func getModuleAccounts(ak types.AccountKeeper, ctx sdk.Context, moduleAccCount int) []simtypes.Account {
 	moduleAccounts := make([]simtypes.Account, moduleAccCount)
 
-	for i := range moduleAccCount {
+	for i := 0; i < moduleAccCount; i++ {
 		acc := ak.GetModuleAccount(ctx, disttypes.ModuleName)
 		mAcc := simtypes.Account{
 			Address: acc.GetAddress(),

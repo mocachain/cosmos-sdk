@@ -90,8 +90,8 @@ type proposal struct {
 	Expedited bool              `json:"expedited"`
 }
 
-// parseSubmitProposal reads and parses the proposal.
-func parseSubmitProposal(cdc codec.Codec, path string) (proposal, []sdk.Msg, sdk.Coins, error) {
+// ParseSubmitProposal reads and parses the proposal.
+func ParseSubmitProposal(cdc codec.Codec, path string) (proposal, []sdk.Msg, sdk.Coins, error) {
 	var proposal proposal
 
 	contents, err := os.ReadFile(path)

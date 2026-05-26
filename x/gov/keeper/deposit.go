@@ -8,26 +8,26 @@ import (
 	"cosmossdk.io/collections"
 	"cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	disttypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	"github.com/cosmos/cosmos-sdk/x/gov/types"
 	v1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 )
 
 // SetDeposit sets a Deposit to the gov store
-func (k Keeper) SetDeposit(ctx context.Context, deposit v1.Deposit) error {
-	depositor, err := k.authKeeper.AddressCodec().StringToBytes(deposit.Depositor)
+func (keeper Keeper) SetDeposit(ctx context.Context, deposit v1.Deposit) error {
+	depositor, err := sdk.AccAddressFromHexUnsafe(deposit.Depositor)
 	if err != nil {
 		return err
 	}
-	return k.Deposits.Set(ctx, collections.Join(deposit.ProposalId, sdk.AccAddress(depositor)), deposit)
+	return keeper.Deposits.Set(ctx, collections.Join(deposit.ProposalId, sdk.AccAddress(depositor)), deposit)
 }
 
 // GetDeposits returns all the deposits of a proposal
-func (k Keeper) GetDeposits(ctx context.Context, proposalID uint64) (deposits v1.Deposits, err error) {
-	err = k.IterateDeposits(ctx, proposalID, func(_ collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (bool, error) {
+func (keeper Keeper) GetDeposits(ctx context.Context, proposalID uint64) (deposits v1.Deposits, err error) {
+	err = keeper.IterateDeposits(ctx, proposalID, func(_ collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (bool, error) {
 		deposits = append(deposits, &deposit)
 		return false, nil
 	})
@@ -35,23 +35,23 @@ func (k Keeper) GetDeposits(ctx context.Context, proposalID uint64) (deposits v1
 }
 
 // DeleteAndBurnDeposits deletes and burns all the deposits on a specific proposal.
-func (k Keeper) DeleteAndBurnDeposits(ctx context.Context, proposalID uint64) error {
+func (keeper Keeper) DeleteAndBurnDeposits(ctx context.Context, proposalID uint64) error {
 	coinsToBurn := sdk.NewCoins()
-	err := k.IterateDeposits(ctx, proposalID, func(key collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (stop bool, err error) {
+	err := keeper.IterateDeposits(ctx, proposalID, func(key collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (stop bool, err error) {
 		coinsToBurn = coinsToBurn.Add(deposit.Amount...)
-		return false, k.Deposits.Remove(ctx, key)
+		return false, keeper.Deposits.Remove(ctx, key)
 	})
 	if err != nil {
 		return err
 	}
 
-	return k.bankKeeper.BurnCoins(ctx, types.ModuleName, coinsToBurn)
+	return keeper.bankKeeper.BurnCoins(ctx, types.ModuleName, coinsToBurn)
 }
 
 // IterateDeposits iterates over all the proposals deposits and performs a callback function
-func (k Keeper) IterateDeposits(ctx context.Context, proposalID uint64, cb func(key collections.Pair[uint64, sdk.AccAddress], value v1.Deposit) (bool, error)) error {
+func (keeper Keeper) IterateDeposits(ctx context.Context, proposalID uint64, cb func(key collections.Pair[uint64, sdk.AccAddress], value v1.Deposit) (bool, error)) error {
 	rng := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](proposalID)
-	err := k.Deposits.Walk(ctx, rng, cb)
+	err := keeper.Deposits.Walk(ctx, rng, cb)
 	if err != nil {
 		return err
 	}
@@ -60,9 +60,9 @@ func (k Keeper) IterateDeposits(ctx context.Context, proposalID uint64, cb func(
 
 // AddDeposit adds or updates a deposit of a specific depositor on a specific proposal.
 // Activates voting period when appropriate and returns true in that case, else returns false.
-func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr sdk.AccAddress, depositAmount sdk.Coins) (bool, error) {
+func (keeper Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr sdk.AccAddress, depositAmount sdk.Coins) (bool, error) {
 	// Checks to see if proposal exists
-	proposal, err := k.Proposals.Get(ctx, proposalID)
+	proposal, err := keeper.Proposals.Get(ctx, proposalID)
 	if err != nil {
 		return false, err
 	}
@@ -73,7 +73,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	}
 
 	// Check coins to be deposited match the proposal's deposit params
-	params, err := k.Params.Get(ctx)
+	params, err := keeper.Params.Get(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -85,7 +85,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	}
 
 	// the deposit must only contain valid denoms (listed in the min deposit param)
-	if err := k.validateDepositDenom(ctx, params, depositAmount); err != nil {
+	if err := keeper.validateDepositDenom(ctx, params, depositAmount); err != nil {
 		return false, err
 	}
 
@@ -98,7 +98,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 		)
 		for _, minDep := range minDepositAmount {
 			// calculate the threshold for this denom, and hold a list to later return a useful error message
-			threshold := sdk.NewCoin(minDep.GetDenom(), minDep.Amount.ToLegacyDec().Mul(minDepositRatio).TruncateInt())
+			threshold := sdk.NewCoin(minDep.GetDenom(), sdkmath.LegacyNewDecFromInt(minDep.Amount).Mul(minDepositRatio).TruncateInt())
 			thresholds = append(thresholds, threshold.String())
 
 			found, deposit := depositAmount.Find(minDep.Denom)
@@ -121,14 +121,14 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	}
 
 	// update the governance module's account coins pool
-	err = k.bankKeeper.SendCoinsFromAccountToModule(ctx, depositorAddr, types.ModuleName, depositAmount)
+	err = keeper.bankKeeper.SendCoinsFromAccountToModule(ctx, depositorAddr, types.ModuleName, depositAmount)
 	if err != nil {
 		return false, err
 	}
 
 	// Update proposal
 	proposal.TotalDeposit = sdk.NewCoins(proposal.TotalDeposit...).Add(depositAmount...)
-	err = k.SetProposal(ctx, proposal)
+	err = keeper.SetProposal(ctx, proposal)
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +136,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	// Check if deposit has provided sufficient total funds to transition the proposal into the voting period
 	activatedVotingPeriod := false
 	if proposal.Status == v1.StatusDepositPeriod && sdk.NewCoins(proposal.TotalDeposit...).IsAllGTE(minDepositAmount) {
-		err = k.ActivateVotingPeriod(ctx, proposal)
+		err = keeper.ActivateVotingPeriod(ctx, proposal)
 		if err != nil {
 			return false, err
 		}
@@ -145,7 +145,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	}
 
 	// Add or update deposit object
-	deposit, err := k.Deposits.Get(ctx, collections.Join(proposalID, depositorAddr))
+	deposit, err := keeper.Deposits.Get(ctx, collections.Join(proposalID, depositorAddr))
 	switch {
 	case err == nil:
 		// deposit exists
@@ -159,7 +159,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 	}
 
 	// called when deposit has been added to a proposal, however the proposal may not be active
-	err = k.Hooks().AfterProposalDeposit(ctx, proposalID, depositorAddr)
+	err = keeper.Hooks().AfterProposalDeposit(ctx, proposalID, depositorAddr)
 	if err != nil {
 		return false, err
 	}
@@ -174,7 +174,7 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 		),
 	)
 
-	err = k.SetDeposit(ctx, deposit)
+	err = keeper.SetDeposit(ctx, deposit)
 	if err != nil {
 		return false, err
 	}
@@ -185,17 +185,17 @@ func (k Keeper) AddDeposit(ctx context.Context, proposalID uint64, depositorAddr
 // ChargeDeposit will charge proposal cancellation fee (deposits * proposal_cancel_burn_rate)  and
 // send to a destAddress if defined or burn otherwise.
 // Remaining funds are send back to the depositor.
-func (k Keeper) ChargeDeposit(ctx context.Context, proposalID uint64, destAddress, proposalCancelRate string) error {
+func (keeper Keeper) ChargeDeposit(ctx context.Context, proposalID uint64, destAddress, proposalCancelRate string) error {
 	rate := sdkmath.LegacyMustNewDecFromStr(proposalCancelRate)
 	var cancellationCharges sdk.Coins
 
-	deposits, err := k.GetDeposits(ctx, proposalID)
+	deposits, err := keeper.GetDeposits(ctx, proposalID)
 	if err != nil {
 		return err
 	}
 
 	for _, deposit := range deposits {
-		depositerAddress, err := k.authKeeper.AddressCodec().StringToBytes(deposit.Depositor)
+		depositerAddress, err := sdk.AccAddressFromHexUnsafe(deposit.Depositor)
 		if err != nil {
 			return err
 		}
@@ -220,14 +220,14 @@ func (k Keeper) ChargeDeposit(ctx context.Context, proposalID uint64, destAddres
 		}
 
 		if !remainingAmount.IsZero() {
-			err := k.bankKeeper.SendCoinsFromModuleToAccount(
+			err := keeper.bankKeeper.SendCoinsFromModuleToAccount(
 				ctx, types.ModuleName, depositerAddress, remainingAmount,
 			)
 			if err != nil {
 				return err
 			}
 		}
-		err = k.Deposits.Remove(ctx, collections.Join(deposit.ProposalId, sdk.AccAddress(depositerAddress)))
+		err = keeper.Deposits.Remove(ctx, collections.Join(deposit.ProposalId, sdk.AccAddress(depositerAddress)))
 		if err != nil {
 			return err
 		}
@@ -236,25 +236,25 @@ func (k Keeper) ChargeDeposit(ctx context.Context, proposalID uint64, destAddres
 	// burn the cancellation fee or sent the cancellation charges to destination address.
 	if !cancellationCharges.IsZero() {
 		// get the distribution module account address
-		distributionAddress := k.authKeeper.GetModuleAddress(disttypes.ModuleName)
+		distributionAddress := keeper.authKeeper.GetModuleAddress(disttypes.ModuleName)
 		switch {
 		case destAddress == "":
 			// burn the cancellation charges from deposits
-			err := k.bankKeeper.BurnCoins(ctx, types.ModuleName, cancellationCharges)
+			err := keeper.bankKeeper.BurnCoins(ctx, types.ModuleName, cancellationCharges)
 			if err != nil {
 				return err
 			}
 		case distributionAddress.String() == destAddress:
-			err := k.distrKeeper.FundCommunityPool(ctx, cancellationCharges, k.ModuleAccountAddress())
+			err := keeper.distrKeeper.FundCommunityPool(ctx, cancellationCharges, keeper.ModuleAccountAddress())
 			if err != nil {
 				return err
 			}
 		default:
-			destAccAddress, err := k.authKeeper.AddressCodec().StringToBytes(destAddress)
+			destAccAddress, err := sdk.AccAddressFromHexUnsafe(destAddress)
 			if err != nil {
 				return err
 			}
-			err = k.bankKeeper.SendCoinsFromModuleToAccount(
+			err = keeper.bankKeeper.SendCoinsFromModuleToAccount(
 				ctx, types.ModuleName, destAccAddress, cancellationCharges,
 			)
 			if err != nil {
@@ -267,14 +267,14 @@ func (k Keeper) ChargeDeposit(ctx context.Context, proposalID uint64, destAddres
 }
 
 // RefundAndDeleteDeposits refunds and deletes all the deposits on a specific proposal.
-func (k Keeper) RefundAndDeleteDeposits(ctx context.Context, proposalID uint64) error {
-	return k.IterateDeposits(ctx, proposalID, func(key collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (bool, error) {
+func (keeper Keeper) RefundAndDeleteDeposits(ctx context.Context, proposalID uint64) error {
+	return keeper.IterateDeposits(ctx, proposalID, func(key collections.Pair[uint64, sdk.AccAddress], deposit v1.Deposit) (bool, error) {
 		depositor := key.K2()
-		err := k.bankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, depositor, deposit.Amount)
+		err := keeper.bankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, depositor, deposit.Amount)
 		if err != nil {
 			return false, err
 		}
-		err = k.Deposits.Remove(ctx, key)
+		err = keeper.Deposits.Remove(ctx, key)
 		return false, err
 	})
 }
@@ -282,7 +282,7 @@ func (k Keeper) RefundAndDeleteDeposits(ctx context.Context, proposalID uint64) 
 // validateInitialDeposit validates if initial deposit is greater than or equal to the minimum
 // required at the time of proposal submission. This threshold amount is determined by
 // the deposit parameters. Returns nil on success, error otherwise.
-func (k Keeper) validateInitialDeposit(ctx context.Context, params v1.Params, initialDeposit sdk.Coins, expedited bool) error {
+func (keeper Keeper) validateInitialDeposit(ctx context.Context, params v1.Params, initialDeposit sdk.Coins, expedited bool) error {
 	if !initialDeposit.IsValid() || initialDeposit.IsAnyNegative() {
 		return errors.Wrap(sdkerrors.ErrInvalidCoins, initialDeposit.String())
 	}
@@ -312,7 +312,7 @@ func (k Keeper) validateInitialDeposit(ctx context.Context, params v1.Params, in
 }
 
 // validateDepositDenom validates if the deposit denom is accepted by the governance module.
-func (k Keeper) validateDepositDenom(ctx context.Context, params v1.Params, depositAmount sdk.Coins) error {
+func (keeper Keeper) validateDepositDenom(ctx context.Context, params v1.Params, depositAmount sdk.Coins) error {
 	denoms := []string{}
 	acceptedDenoms := make(map[string]bool, len(params.MinDeposit))
 	for _, coin := range params.MinDeposit {
